@@ -12,6 +12,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
     "lint": "oxlint",
+    "test:ai": "node --test server/tests/ai.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

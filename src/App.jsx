@@ -215,6 +215,7 @@ function App() {
           <section className="content-grid">
             <TransactionForm
               onAddTransaction={addTransaction}
+              sessionToken={session.token}
               disabled={transactionStatus !== 'success'}
             />
             <TransactionList
