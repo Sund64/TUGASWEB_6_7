@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { parseTransactionWithAi } from '../api/ai.js'
 
 const API_URL = 'https://open.er-api.com/v6/latest/IDR'
 const currencies = ['IDR', 'USD', 'EUR', 'JPY', 'SGD', 'AUD', 'GBP', 'MYR']
@@ -16,7 +17,16 @@ function getToday() {
   return localDate.toISOString().slice(0, 10)
 }
 
-function TransactionForm({ onAddTransaction, disabled = false }) {
+const fieldLabels = {
+  title: 'Nama transaksi',
+  category: 'Kategori',
+  type: 'Jenis',
+  amount: 'Nominal',
+  currency: 'Mata uang',
+  date: 'Tanggal',
+}
+
+function TransactionForm({ onAddTransaction, sessionToken = '', disabled = false }) {
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('')
   const [type, setType] = useState('expense')
@@ -29,6 +39,10 @@ function TransactionForm({ onAddTransaction, disabled = false }) {
   const [rateError, setRateError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [aiInput, setAiInput] = useState('')
+  const [aiStatus, setAiStatus] = useState('idle')
+  const [aiFeedback, setAiFeedback] = useState('')
+  const [aiFallbackFields, setAiFallbackFields] = useState([])
   const today = getToday()
 
   useEffect(() => {
@@ -101,6 +115,54 @@ function TransactionForm({ onAddTransaction, disabled = false }) {
     })
   }
 
+  async function handleGenerateAiDraft() {
+    const trimmed = aiInput.trim()
+    if (trimmed.length < 3) {
+      setAiStatus('error')
+      setAiFeedback('Masukkan minimal 3 karakter kalimat transaksi terlebih dahulu.')
+      setAiFallbackFields([])
+      return
+    }
+
+    setAiStatus('loading')
+    setAiFeedback('')
+    setAiFallbackFields([])
+    setError('')
+
+    try {
+      const result = await parseTransactionWithAi(sessionToken, trimmed)
+      const draft = result?.draft || {}
+      const fallbacks = Array.isArray(result?.meta?.fallbackFields)
+        ? result.meta.fallbackFields
+        : []
+
+      // Human-in-the-loop: hasil AI HANYA mengisi kolom form sebagai draf,
+      // tidak pernah langsung disimpan ke database tanpa konfirmasi sadar pengguna.
+      setTitle(draft.title ?? '')
+      setCategory(draft.category ?? '')
+      setType(draft.type === 'income' ? 'income' : 'expense')
+      setCurrency(currencies.includes(draft.currency) ? draft.currency : 'IDR')
+      setAmount(
+        typeof draft.amount === 'number' && Number.isFinite(draft.amount) && draft.amount > 0
+          ? String(Math.round(draft.amount)).slice(0, 15)
+          : '',
+      )
+      setDate(draft.date && draft.date <= today ? draft.date : today)
+
+      setAiFallbackFields(fallbacks)
+      setAiStatus('success')
+      setAiFeedback(
+        'Draf diisi oleh AI. Periksa kembali seluruh kolom (ubah bila perlu), lalu klik "Tambah transaksi" untuk menyimpan ke database.',
+      )
+    } catch (aiError) {
+      setAiStatus('error')
+      setAiFeedback(
+        aiError.message || 'Layanan AI sedang bermasalah. Silakan isi form transaksi secara manual.',
+      )
+      setAiFallbackFields([])
+    }
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
 
@@ -150,6 +212,10 @@ function TransactionForm({ onAddTransaction, disabled = false }) {
       setCurrency('IDR')
       setAmount('')
       setDate(getToday())
+      setAiInput('')
+      setAiStatus('idle')
+      setAiFeedback('')
+      setAiFallbackFields([])
     } catch (submitError) {
       setError(`Transaksi gagal disimpan. ${submitError.message || 'Silakan coba lagi.'}`)
     } finally {
@@ -169,6 +235,64 @@ function TransactionForm({ onAddTransaction, disabled = false }) {
         <span className="panel-heading__icon" aria-hidden="true">
           +
         </span>
+      </div>
+
+      <div className="ai-composer" aria-labelledby="ai-composer-title">
+        <div className="ai-composer__header">
+          <div>
+            <p className="eyebrow">ASISTEN AI (DRAF)</p>
+            <h3 id="ai-composer-title">Isi form dari kalimat bebas</h3>
+          </div>
+          <span className="ai-composer__badge">Human-in-the-Loop</span>
+        </div>
+
+        <label className="form-field">
+          <span>Deskripsi transaksi bahasa alami</span>
+          <textarea
+            className="ai-composer__textarea"
+            rows={3}
+            maxLength={500}
+            value={aiInput}
+            onChange={(event) => setAiInput(event.target.value)}
+            placeholder="Contoh: kemarin beli kopi susu di kafe 35 ribu, atau barusan terima gaji freelance 150 USD"
+            disabled={disabled || aiStatus === 'loading'}
+          />
+        </label>
+
+        <div className="ai-composer__footer">
+          <p className="ai-composer__hint">
+            {aiInput.length}/500 karakter · Teks diproses layanan AI eksternal (Groq). Hindari data pribadi sensitif.
+          </p>
+          <button
+            className="ai-composer__button"
+            type="button"
+            onClick={handleGenerateAiDraft}
+            disabled={disabled || aiStatus === 'loading' || !sessionToken}
+          >
+            {aiStatus === 'loading' ? 'Memproses AI...' : 'Buat Draf AI'}
+          </button>
+        </div>
+
+        {aiStatus === 'success' && aiFeedback && (
+          <div className="ai-banner ai-banner--draft" role="status" aria-live="polite">
+            <p>{aiFeedback}</p>
+            {aiFallbackFields.length > 0 && (
+              <p className="ai-banner__meta">
+                Kolom dengan nilai default/perlu dilengkapi:{' '}
+                <strong>
+                  {aiFallbackFields.map((field) => fieldLabels[field] || field).join(', ')}
+                </strong>
+                .
+              </p>
+            )}
+          </div>
+        )}
+
+        {aiStatus === 'error' && aiFeedback && (
+          <div className="ai-banner ai-banner--error" role="alert">
+            <p>{aiFeedback}</p>
+          </div>
+        )}
       </div>
 
       <form className="transaction-form" onSubmit={handleSubmit}>
